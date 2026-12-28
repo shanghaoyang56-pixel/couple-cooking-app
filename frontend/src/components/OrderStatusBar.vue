@@ -24,11 +24,11 @@
 import { computed } from 'vue'
 
 const STEPS = [
-  { status: 'draft', label: '选菜' },
+  { status: 'placed', label: '下单' },
   { status: 'pending_confirm', label: '接单' },
-  { status: 'waiting_shopping', label: '买菜' },
-  { status: 'cooking', label: '做饭' },
-  { status: 'completed', label: '完成' },
+  { status: 'waiting_shopping', label: '备菜' },
+  { status: 'cooking', label: '做菜' },
+  { status: 'completed', label: '开饭' },
 ]
 
 const props = defineProps<{

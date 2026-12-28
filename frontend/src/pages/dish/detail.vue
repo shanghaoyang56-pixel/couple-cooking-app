@@ -39,10 +39,10 @@
           </view>
         </view>
         <view
-          v-if="meal.canPick"
+          v-if="meal.loaded"
           class="pick"
         >
-          <text class="ui-hint">{{ picked ? '已加入本餐' : partnerWished ? 'TA也想吃这道' : '今天就吃它？' }}</text>
+          <text class="ui-hint">{{ pickHint }}</text>
           <QuantityStepper
             v-if="picked"
             :value="picked"
@@ -54,7 +54,7 @@
             class="add-btn"
             @tap="cart.add(dish)"
           >
-            <text>加入本餐</text>
+            <text>选这道</text>
           </view>
         </view>
       </view>
@@ -151,6 +151,14 @@ const picked = computed(() => cart.quantityOf(dishId.value))
 const currentUserId = computed(() => useUserStore().profile?.userId ?? 0)
 const wished = computed(() => !!dish.value?.wishedBy?.includes(currentUserId.value))
 const partnerWished = computed(() => !!dish.value?.wishedBy?.some((id) => id !== currentUserId.value))
+
+const pickHint = computed(() => {
+  if (picked.value) return meal.currentOrder ? '选好了，点下面的「加菜」' : '已选'
+  const ordered = meal.orderedCount(dishId.value)
+  if (ordered) return `这顿已点 ×${ordered}，还想要？`
+  if (partnerWished.value) return 'TA也想吃这道'
+  return meal.currentOrder ? '给这顿加一道？' : '今天就吃它？'
+})
 
 const facts = computed(() => {
   const current = dish.value

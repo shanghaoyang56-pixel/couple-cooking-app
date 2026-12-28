@@ -35,6 +35,12 @@
       >
         {{ item.name }}
       </text>
+      <text
+        v-if="item.added && !item.checked && !editing"
+        class="ui-tag"
+      >
+        新加
+      </text>
     </view>
 
     <ClaimTag
@@ -128,7 +134,10 @@ function confirmEdit() {
 }
 
 .item-content {
+  display: flex;
   flex: 1;
+  align-items: center;
+  gap: 10rpx;
   min-width: 0;
 }
 

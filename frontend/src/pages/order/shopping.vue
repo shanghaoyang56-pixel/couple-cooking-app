@@ -102,10 +102,12 @@ import ShoppingItem from '../../components/ShoppingItem.vue'
 import IconBubble from '../../components/IconBubble.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import ProgressBar from '../../components/ProgressBar.vue'
+import { useMealStore } from '../../stores/meal'
 import { useUserStore } from '../../stores/user'
 import { usePolling } from '../../utils/polling'
 
 const userStore = useUserStore()
+const meal = useMealStore()
 
 const orderId = ref<number>(0)
 const items = ref<ShoppingItemData[]>([])
@@ -151,7 +153,8 @@ let localChanges = 0
 async function refreshItems() {
   if (loading.value || error.value) return
   const changesBefore = localChanges
-  const res = await getShoppingList(orderId.value)
+  // 一起刷新这一餐，对方加了菜会有提示
+  const [res] = await Promise.all([getShoppingList(orderId.value), meal.refresh()])
   if (res.success && res.data && changesBefore === localChanges) items.value = res.data
 }
 

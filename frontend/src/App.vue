@@ -141,6 +141,31 @@ html::-webkit-scrollbar {
   border-radius: var(--radius-card);
 }
 
+.ui-link {
+  flex-shrink: 0;
+  padding: 8rpx 0 8rpx 16rpx;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--outline);
+}
+
+.ui-link.muted {
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+/* 小标签，例如「加菜」 */
+.ui-tag {
+  flex-shrink: 0;
+  padding: 0 12rpx;
+  font-size: 20rpx;
+  font-weight: 600;
+  line-height: 34rpx;
+  color: var(--on-love);
+  background-color: var(--love-soft);
+  border-radius: 17rpx;
+}
+
 .ui-section > .ui-h2 {
   margin-bottom: 20rpx;
 }

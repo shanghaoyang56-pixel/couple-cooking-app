@@ -27,13 +27,21 @@
             name="pot"
             tint="green"
           />
-          <text class="ui-h1">{{ doneText || '做饭步骤' }}</text>
+          <text class="ui-h1">{{ doneText || '做菜步骤' }}</text>
           <text class="progress-count">{{ progress.completed }}/{{ progress.total }}</text>
         </view>
         <ProgressBar
           :done="progress.completed"
           :total="progress.total"
         />
+        <view
+          v-if="orderStatus === 'cooking' && missingCount"
+          class="missing"
+          @tap="goShopping"
+        >
+          <text>加的菜还有 {{ missingCount }} 样食材没买</text>
+          <text class="ui-link">看清单</text>
+        </view>
       </view>
 
       <view
@@ -47,8 +55,21 @@
             :src="dishImage(dish)"
             mode="aspectFill"
           />
-          <text class="ui-h2 plain dish-title">{{ dish.dishName }}</text>
-          <text class="ui-hint">{{ dish.steps.filter((s) => s.checked).length }}/{{ dish.steps.length }}</text>
+          <view class="dish-title">
+            <text
+              class="ui-h2 plain"
+              :class="{ finished: dish.steps.every((s) => s.checked) }"
+            >
+              {{ dish.dishName }}
+            </text>
+            <text
+              v-if="dish.added"
+              class="ui-tag"
+            >
+              加菜
+            </text>
+          </view>
+          <text class="ui-hint">{{ dishProgress(dish) }}</text>
         </view>
         <CookingStepItem
           v-for="step in dish.steps"
@@ -64,6 +85,13 @@
           :scope="restScope(dish)"
           @assign="(assignee) => handleAssignDish(dish.dishId, assignee)"
         />
+        <view
+          v-if="orderStatus === 'cooking' && dish.steps.some((s) => !s.checked)"
+          class="ui-btn finish-btn"
+          @tap="handleFinishDish(dish.dishId)"
+        >
+          <text>这道做好了</text>
+        </view>
       </view>
 
       <EmptyState
@@ -79,7 +107,7 @@
           class="ui-btn primary grow"
           @tap="handleComplete"
         >
-          <text>标记订单完成</text>
+          <text>开饭啦</text>
         </view>
       </view>
     </template>
@@ -88,8 +116,8 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
-import { checkCookingStep, claimCookingStep, claimDishSteps, getCookingSteps } from '../../api/cooking'
+import { onLoad, onShow } from '@dcloudio/uni-app'
+import { checkCookingStep, claimCookingStep, claimDishSteps, finishDish, getCookingSteps } from '../../api/cooking'
 import type { CookingStepData, CookingStepsResponse, DishStepsGroup } from '../../api/cooking'
 import type { Assignee } from '../../api/shopping'
 import { completeOrder } from '../../api/order'
@@ -98,11 +126,13 @@ import CookingStepItem from '../../components/CookingStepItem.vue'
 import IconBubble from '../../components/IconBubble.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import ProgressBar from '../../components/ProgressBar.vue'
+import { useMealStore } from '../../stores/meal'
 import { useUserStore } from '../../stores/user'
 import { dishImage } from '../../utils/dish'
 import { usePolling } from '../../utils/polling'
 
 const userStore = useUserStore()
+const meal = useMealStore()
 
 const orderId = ref<number>(0)
 const orderStatus = ref('')
@@ -125,10 +155,25 @@ const progress = computed(() => {
 })
 
 const doneText = computed(() => {
-  if (orderStatus.value === 'completed') return '这餐已完成，好吃！'
-  if (orderStatus.value === 'cancelled') return '订单已取消'
-  return progress.value.allDone ? '全部完成啦！真棒！' : ''
+  if (orderStatus.value === 'completed') return '这顿吃完啦，好吃！'
+  if (orderStatus.value === 'cancelled') return '这一单取消了'
+  return progress.value.allDone ? '都做好啦！' : ''
 })
+
+/** 加菜之后还没买的食材 */
+const missingCount = computed(() => {
+  const order = meal.currentOrder
+  return order?.orderId === orderId.value ? order.shoppingItems.filter((i) => i.added && !i.checked).length : 0
+})
+
+function dishProgress({ steps }: DishStepsGroup): string {
+  const done = steps.filter((s) => s.checked).length
+  return done === steps.length ? '做好了' : `${done}/${steps.length}`
+}
+
+function goShopping() {
+  uni.navigateTo({ url: `/pages/order/shopping?id=${orderId.value}` })
+}
 
 onLoad((options) => {
   if (options?.id) {
@@ -174,11 +219,17 @@ async function refreshSteps() {
   // 已结束的订单不会再变
   if (loading.value || error.value || orderStatus.value !== 'cooking') return
   const changesBefore = localChanges
-  const res = await getCookingSteps(orderId.value)
+  // 一起刷新这一餐，才知道对方加了什么菜、还缺什么食材
+  const [res] = await Promise.all([getCookingSteps(orderId.value), meal.refresh()])
   if (res.success && res.data && changesBefore === localChanges) setSteps(res.data)
 }
 
 usePolling(refreshSteps)
+
+// 从买菜清单返回时，还缺几样食材要马上更新
+onShow(() => {
+  meal.refresh().catch(() => {})
+})
 
 /** 用服务端返回的最新内容更新一个步骤 */
 function applyStep(updated: CookingStepData) {
@@ -243,13 +294,27 @@ async function handleAssignDish(dishId: number, assignee: Assignee) {
   }
 }
 
+async function handleFinishDish(dishId: number) {
+  try {
+    const res = await finishDish(orderId.value, dishId)
+    if (res.success && res.data) {
+      localChanges += 1
+      setSteps(res.data)
+    } else {
+      uni.showToast({ title: res.message || '操作失败', icon: 'none' })
+    }
+  } catch {
+    uni.showToast({ title: '网络错误', icon: 'none' })
+  }
+}
+
 async function handleComplete() {
   try {
     const res = await completeOrder(orderId.value)
     if (res.success) {
       localChanges += 1
       orderStatus.value = 'completed'
-      uni.showToast({ title: '订单已完成！', icon: 'success' })
+      uni.showToast({ title: '开饭啦！', icon: 'success' })
       setTimeout(() => {
         // 本页从订单详情进入，返回即可（详情会在 onShow 中刷新），避免页面栈里出现两个详情
         uni.navigateBack()
@@ -296,7 +361,28 @@ async function handleComplete() {
 }
 
 .dish-title {
+  display: flex;
   flex: 1;
+  align-items: center;
+  gap: 12rpx;
   min-width: 0;
+}
+
+.dish-title .finished {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
+.finish-btn {
+  margin-top: 8rpx;
+}
+
+.missing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 20rpx;
+  font-size: 26rpx;
+  color: var(--ink-2);
 }
 </style>

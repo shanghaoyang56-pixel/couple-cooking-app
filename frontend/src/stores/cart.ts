@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import type { DishItem } from '../api/dish'
+import type { OrderItemInput } from '../api/order'
 
 export type CartDish = Pick<DishItem, 'dishId' | 'name' | 'imageUrl' | 'category' | 'difficulty' | 'cookingTime'>
 
@@ -49,9 +50,14 @@ export const useCartStore = defineStore('cart', () => {
     items.value = newItems
   }
 
+  /** 下单和加菜接口需要的格式 */
+  function toOrderItems(): OrderItemInput[] {
+    return items.value.map(({ dish, quantity, notes }) => ({ dish_id: dish.dishId, quantity, notes: notes.trim() }))
+  }
+
   function clear() {
     items.value = []
   }
 
-  return { items, count, quantityOf, add, remove, sync, replace, clear }
+  return { items, count, quantityOf, add, remove, sync, replace, toOrderItems, clear }
 })

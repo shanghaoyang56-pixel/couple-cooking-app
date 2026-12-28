@@ -296,13 +296,6 @@ export function deleteDish(req: Request, res: Response): void {
   const db = getDb();
   findDish(db, dishId, coupleSpaceId);
 
-  // 草稿订单还会继续增减菜品，其中的菜被删掉会导致整个草稿无法修改
-  const inDraft = db.prepare(
-    `SELECT 1 FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
-     WHERE oi.dish_id = ? AND o.status = 'draft'`
-  ).get(dishId);
-  if (inDraft) throw new HttpError(400, '这道菜在选菜中的订单里，请先提交或取消订单');
-
   db.prepare('UPDATE dishes SET archived = 1 WHERE dish_id = ?').run(dishId);
   sendData(res, { dishId });
 }

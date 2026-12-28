@@ -12,6 +12,7 @@ interface ShoppingItemRow {
   checked: number;
   assignee_user_id: number | null;
   assigned_by_user_id: number | null;
+  added: number;
   created_at: string;
 }
 
@@ -25,6 +26,8 @@ function toShoppingItem(item: ShoppingItemRow) {
     checked: item.checked === 1,
     assigneeUserId: item.assignee_user_id,
     assignedByUserId: item.assigned_by_user_id,
+    /** 加菜之后新增或加量的 */
+    added: item.added === 1,
     createdAt: item.created_at,
   };
 }
@@ -87,7 +90,7 @@ export function addShoppingItem(req: Request, res: Response): void {
   findOrder(db, orderId, coupleSpaceId);
 
   const item = db.prepare(
-    'INSERT INTO shopping_items (order_id, name) VALUES (?, ?) RETURNING *'
+    'INSERT INTO shopping_items (order_id, name, is_manual) VALUES (?, ?, 1) RETURNING *'
   ).get(orderId, name) as ShoppingItemRow;
   sendData(res, toShoppingItem(item), 201);
 }

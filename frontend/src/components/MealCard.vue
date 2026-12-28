@@ -9,7 +9,7 @@
         :tint="look.tint"
       />
       <view class="meal-info">
-        <text class="meal-headline">{{ headline }}</text>
+        <text class="meal-headline">{{ detailed ? headline : roleLabel }}</text>
         <view class="meal-sub">
           <text
             v-if="detailed"
@@ -52,7 +52,7 @@ import { roleLabelForUser } from '../utils/role'
 const props = defineProps<{
   order: OrderDetail
   currentUserId: number
-  /** 显示角色、菜品照片和每一步的进度；首页只要一行 */
+  /** 显示状态、菜品照片和每一步的进度；首页的标题已经是状态，只要一行 */
   detailed?: boolean
 }>()
 
@@ -65,18 +65,17 @@ const headline = computed(() => orderHeadline(props.order, props.currentUserId))
 
 /** 当前阶段的任务完成了多少 */
 const task = computed(() => {
-  if (props.order.status === 'waiting_shopping') return { label: '买菜', ...shoppingProgress(props.order) }
-  if (props.order.status === 'cooking') return { label: '做饭', ...cookingProgress(props.order) }
+  if (props.order.status === 'waiting_shopping') return { label: '备菜', ...shoppingProgress(props.order) }
+  if (props.order.status === 'cooking') return { label: '做菜', ...cookingProgress(props.order) }
   return null
 })
 
 const LOOKS = {
-  draft: { icon: 'bag', tint: 'yellow' },
   pending_confirm: { icon: 'bell', tint: 'pink' },
   waiting_shopping: { icon: 'cart', tint: 'blue' },
   cooking: { icon: 'pot', tint: 'green' },
 } as const
-const look = computed(() => LOOKS[props.order.status as keyof typeof LOOKS] ?? LOOKS.draft)
+const look = computed(() => LOOKS[props.order.status as keyof typeof LOOKS] ?? LOOKS.pending_confirm)
 </script>
 
 <style scoped>

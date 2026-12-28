@@ -69,6 +69,7 @@ import MealSets from '../../components/MealSets.vue'
 import OrderCard from '../../components/OrderCard.vue'
 import { useCartStore } from '../../stores/cart'
 import { useUserStore } from '../../stores/user'
+import { announceMenuChanges } from '../../utils/menuChanges'
 import { usePolling } from '../../utils/polling'
 import { suggestMealSets } from '../../utils/suggest'
 import type { MealSet } from '../../utils/suggest'
@@ -96,6 +97,7 @@ async function loadOrders() {
       return
     }
     currentOrder.value = current.data ?? null
+    announceMenuChanges(currentOrder.value)
     historyOrders.value = history.data ?? []
     dishes.value = menu.data ?? []
     loaded.value = true
@@ -127,6 +129,7 @@ usePolling(async () => {
   const latest = res.data ?? null
   if (latest?.orderId === currentOrder.value?.orderId) {
     currentOrder.value = latest
+    announceMenuChanges(latest)
   } else {
     // 新下了一单，或当前订单已结束，历史订单也要一起更新
     await loadOrders()

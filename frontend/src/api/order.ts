@@ -14,6 +14,8 @@ export interface OrderItem {
   dishId: number
   quantity: number
   notes: string
+  /** 接单之后才加的 */
+  added: boolean
   dish: OrderDish
 }
 
@@ -31,6 +33,8 @@ export interface ShoppingItem {
   itemId: number
   name: string
   checked: boolean
+  /** 加菜之后新增或加量的 */
+  added: boolean
   createdAt: string
   /** 认领的人，null 表示还没有人认领 */
   assigneeUserId: number | null
@@ -57,6 +61,17 @@ export interface PendingRoleSwitchRequest {
   createdAt: string
 }
 
+/** 下单之后菜单的变化 */
+export interface MenuChange {
+  eventId: number
+  userId: number
+  /** add 加菜，remove 去掉，decline 做饭的人做不了 */
+  type: 'add' | 'remove' | 'decline'
+  dishName: string
+  quantity: number
+  createdAt: string
+}
+
 export interface OrderDetail {
   orderId: number
   coupleSpaceId: number
@@ -70,6 +85,8 @@ export interface OrderDetail {
   completedAt: string | null
   items: OrderItem[]
   reviews: MealReview[]
+  /** 最近的在前 */
+  events: MenuChange[]
   shoppingItems: ShoppingItem[]
   cookingSteps: CookingStep[]
   pendingRoleSwitchRequest: PendingRoleSwitchRequest | null
@@ -81,8 +98,8 @@ export interface OrderItemInput {
   notes?: string
 }
 
-/** POST /api/orders — 创建新订单，可同时带上菜品；点餐者和做饭者由服务端根据 role_mode 推导 */
-export function createOrder(data: { role_mode: string; items?: OrderItemInput[] }) {
+/** POST /api/orders — 下单；点餐者和做饭者由服务端根据 role_mode 推导 */
+export function createOrder(data: { role_mode: string; items: OrderItemInput[] }) {
   return request<OrderDetail>({
     url: '/orders',
     method: 'POST',
@@ -123,20 +140,20 @@ export function getOrderById(id: number) {
   })
 }
 
-/** PUT /api/orders/:id/items — 更新订单菜品 */
-export function updateOrderItems(id: number, items: OrderItemInput[]) {
+/** POST /api/orders/:id/items — 加菜，开饭之前随时都可以 */
+export function addOrderItems(id: number, items: OrderItemInput[]) {
   return request<OrderDetail>({
     url: `/orders/${id}/items`,
-    method: 'PUT',
+    method: 'POST',
     data: { items },
   })
 }
 
-/** POST /api/orders/:id/submit — 提交订单 (draft → pending_confirm) */
-export function submitOrder(id: number) {
+/** DELETE /api/orders/:id/items/:itemId — 去掉一道菜，接单之后只有做饭的人可以 */
+export function removeOrderItem(id: number, itemId: number) {
   return request<OrderDetail>({
-    url: `/orders/${id}/submit`,
-    method: 'POST',
+    url: `/orders/${id}/items/${itemId}`,
+    method: 'DELETE',
   })
 }
 

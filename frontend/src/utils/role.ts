@@ -7,8 +7,6 @@ export interface CookChoice {
   hint: string
   /** 中途换人时，对方同意之后会怎样 */
   switchHint: string
-  /** 提交按钮 */
-  action: string
   /** 订单里显示的分工 */
   label: string
 }
@@ -23,7 +21,6 @@ export const COOK_CHOICES: CookChoice[] = [
     title: 'TA来做',
     hint: 'TA接单后去买菜做饭，你等着开饭',
     switchHint: 'TA同意后，由TA买菜做饭',
-    action: '交给TA',
     label: 'TA下厨',
   },
   {
@@ -31,7 +28,6 @@ export const COOK_CHOICES: CookChoice[] = [
     title: '我来做',
     hint: '不用等TA接单，直接开始买菜',
     switchHint: 'TA同意后，由你买菜做饭',
-    action: '开始准备',
     label: '我下厨',
   },
   {
@@ -39,7 +35,6 @@ export const COOK_CHOICES: CookChoice[] = [
     title: '一起做',
     hint: '买什么、做哪一步，可以各自认领',
     switchHint: 'TA同意后，两个人一起买菜做饭',
-    action: '一起开工',
     label: '一起做',
   },
 ]
@@ -50,7 +45,6 @@ export const SOLO_CHOICE: CookChoice = {
   title: '只有我自己吃',
   hint: '自己买菜自己做，直接开始',
   switchHint: 'TA同意后，这顿就只有你自己吃',
-  action: '开始准备',
   label: '我自己吃',
 }
 

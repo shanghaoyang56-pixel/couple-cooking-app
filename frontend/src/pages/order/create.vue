@@ -20,31 +20,13 @@
         class="ui-card"
       >
         <text class="ui-h2">这顿谁下厨</text>
-        <!-- 这一餐已经有人开始选菜，分工沿用原来的 -->
-        <text
-          v-if="meal.draft"
-          class="ui-hint draft-role"
-        >
-          {{ roleLabelForUser(meal.draft, currentUserId) }}，想换人可以在订单里改
-        </text>
-        <view
-          v-else
-          class="picker"
-        >
+        <view class="picker">
           <CookPicker v-model="roleMode" />
         </view>
       </view>
 
-      <view
-        v-if="meal.draft"
-        class="ui-card ui-section"
-      >
-        <text class="ui-h2">这一餐已经有</text>
-        <text class="ui-hint">{{ dishSummary(meal.draft.items) }}</text>
-      </view>
-
       <view class="ui-card ui-section">
-        <text class="ui-h2">{{ meal.draft ? '再加上' : '已选的菜' }}</text>
+        <text class="ui-h2">已选的菜</text>
         <view
           v-for="item in cart.items"
           :key="item.dish.dishId"
@@ -75,21 +57,12 @@
       </view>
 
       <view class="ui-bar">
-        <!-- 先不提交，另一半可以接着加菜 -->
-        <view
-          v-if="userStore.partner && activeMode !== SOLO_MODE"
-          class="ui-btn grow"
-          :class="{ disabled: submitting }"
-          @tap="placeOrder(false)"
-        >
-          <text>{{ meal.draft ? '先加进去' : '让TA也选选' }}</text>
-        </view>
         <view
           class="ui-btn primary grow"
           :class="{ disabled: submitting }"
-          @tap="placeOrder(true)"
+          @tap="placeOrder"
         >
-          <text>{{ submitting ? '提交中...' : cookChoice(activeMode)?.action }}</text>
+          <text>{{ submitting ? '下单中...' : '下单' }}</text>
         </view>
       </view>
     </template>
@@ -98,89 +71,62 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { onLoad, onShow } from '@dcloudio/uni-app'
+import { onLoad } from '@dcloudio/uni-app'
 import CookPicker from '../../components/CookPicker.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import QuantityStepper from '../../components/QuantityStepper.vue'
-import { createOrder, submitOrder, updateOrderItems } from '../../api/order'
+import { addOrderItems, createOrder } from '../../api/order'
 import { useCartStore } from '../../stores/cart'
-import { useMealStore } from '../../stores/meal'
 import { useUserStore } from '../../stores/user'
 import { dishImage } from '../../utils/dish'
-import { dishSummary } from '../../utils/order'
-import {
-  SOLO_MODE,
-  cookChoice,
-  lastCookChoice,
-  rememberCookChoice,
-  roleLabelForUser,
-  roleModeForUser,
-} from '../../utils/role'
+import { SOLO_MODE, lastCookChoice, rememberCookChoice } from '../../utils/role'
 
 const userStore = useUserStore()
 const cart = useCartStore()
-const meal = useMealStore()
 
 const roleMode = ref('')
 const submitting = ref(false)
 
 const currentUserId = computed(() => userStore.profile?.userId ?? 0)
-/** 这一餐实际的分工：已有草稿时沿用草稿的 */
-const activeMode = computed(() => (meal.draft ? roleModeForUser(meal.draft, currentUserId.value) : roleMode.value))
 
-/** 保存已选的菜：另一半已经开始选菜时加进同一餐，否则新建订单 */
-async function saveItems() {
-  // 对方可能刚刚加了菜或提交了订单，先取最新的
-  await meal.refresh()
-  const items = cart.items.map(({ dish, quantity, notes }) => ({
-    dish_id: dish.dishId,
-    quantity,
-    notes: notes.trim(),
-  }))
-  if (!meal.draft) {
-    const created = await createOrder({ role_mode: roleMode.value, items })
-    if (created.success) rememberCookChoice(currentUserId.value, roleMode.value)
-    return created
-  }
-
-  const existing = meal.draft.items.map((i) => ({ dish_id: i.dishId, quantity: i.quantity, notes: i.notes }))
-  // 同一道菜由服务端合并数量
-  return updateOrderItems(meal.draft.orderId, [...existing, ...items])
-}
-
-async function placeOrder(submit: boolean) {
-  if (submitting.value) return
+/** 提交一次，成功后打开订单；没有成功时返回服务端的响应 */
+async function send(action: () => ReturnType<typeof createOrder>) {
+  if (submitting.value) return null
   submitting.value = true
   try {
-    const saved = await saveItems()
-    if (!saved.success || !saved.data) {
-      // 已有进行中的订单时，服务端会返回它的 ID
-      if (saved.data?.orderId) offerExistingOrder(saved.data.orderId)
-      else uni.showToast({ title: saved.message || '下单失败', icon: 'none' })
-      return
-    }
-    const { orderId } = saved.data
-    if (submit) {
-      // 提交失败时菜已经保存，到订单页可以再次提交
-      const submitted = await submitOrder(orderId).catch(() => null)
-      if (!submitted?.success) uni.showToast({ title: submitted?.message || '提交失败，请重试', icon: 'none' })
-    }
+    const res = await action()
+    if (!res.success || !res.data) return res
     cart.clear()
-    uni.redirectTo({ url: `/pages/order/detail?id=${orderId}` })
+    uni.redirectTo({ url: `/pages/order/detail?id=${res.data.orderId}` })
   } catch {
     uni.showToast({ title: '网络错误，请重试', icon: 'none' })
   } finally {
     submitting.value = false
   }
+  return null
 }
 
-function offerExistingOrder(orderId: number) {
+async function placeOrder() {
+  const failed = await send(async () => {
+    const res = await createOrder({ role_mode: roleMode.value, items: cart.toOrderItems() })
+    if (res.success) rememberCookChoice(currentUserId.value, roleMode.value)
+    return res
+  })
+  if (!failed) return
+  // 对方刚刚先下了单，服务端会返回那一单的 ID
+  if (failed.data?.orderId) offerAdding(failed.data.orderId)
+  else uni.showToast({ title: failed.message || '下单失败', icon: 'none' })
+}
+
+function offerAdding(orderId: number) {
   uni.showModal({
-    title: '已有进行中的订单',
-    content: '完成或取消它之后才能重新下单，现在去看看吗？',
-    confirmText: '去看看',
-    success(res) {
-      if (res.confirm) uni.redirectTo({ url: `/pages/order/detail?id=${orderId}` })
+    title: 'TA刚刚先点好了',
+    content: '把你选的菜加到同一单里吗？',
+    confirmText: '加进去',
+    async success({ confirm }) {
+      if (!confirm) return
+      const failed = await send(() => addOrderItems(orderId, cart.toOrderItems()))
+      if (failed) uni.showToast({ title: failed.message || '没有加上，再试一次', icon: 'none' })
     },
   })
 }
@@ -207,10 +153,6 @@ async function applyDefaultMode() {
 onLoad(() => {
   applyDefaultMode()
 })
-
-onShow(() => {
-  meal.refresh().catch(() => {})
-})
 </script>
 
 <style scoped>
@@ -220,10 +162,6 @@ onShow(() => {
 
 .picker {
   margin-top: 24rpx;
-}
-
-.draft-role {
-  margin-top: 10rpx;
 }
 
 .review-item {

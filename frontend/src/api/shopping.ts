@@ -5,6 +5,8 @@ export interface ShoppingItemData {
   orderId: number
   name: string
   checked: boolean
+  /** 加菜之后新增或加量的 */
+  added: boolean
   createdAt: string
   /** 负责的人，null 表示还没有人认领 */
   assigneeUserId: number | null

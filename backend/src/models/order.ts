@@ -15,7 +15,6 @@ export interface OrderRow {
 }
 
 export type OrderStatus =
-  | 'draft'
   | 'pending_confirm'
   | 'waiting_shopping'
   | 'cooking'
@@ -48,6 +47,7 @@ interface OrderItemRow {
   dish_id: number;
   quantity: number;
   notes: string;
+  added: number;
   dish_name: string;
   dish_description: string;
   dish_image_url: string;
@@ -117,6 +117,8 @@ function toOrderItem(row: OrderItemRow) {
     dishId: row.dish_id,
     quantity: row.quantity,
     notes: row.notes,
+    /** 接单之后才加的 */
+    added: row.added === 1,
     dish: {
       name: row.dish_name,
       description: row.dish_description,
@@ -173,6 +175,10 @@ export function loadReviews(db: Database.Database, orderIds: number[]) {
   return byOrder;
 }
 
+/** 步骤（别名 cs）按点菜的先后排列，后加的菜排在后面 */
+export const MENU_ORDER_SQL =
+  '(SELECT MIN(oi.item_id) FROM order_items oi WHERE oi.order_id = cs.order_id AND oi.dish_id = cs.dish_id)';
+
 /** 完整的订单详情响应 */
 export function buildOrderResponse(db: Database.Database, order: OrderRow) {
   const orderId = order.order_id;
@@ -183,12 +189,13 @@ export function buildOrderResponse(db: Database.Database, order: OrderRow) {
     item_id: number;
     name: string;
     checked: number;
+    added: number;
     created_at: string;
     assignee_user_id: number | null;
   }[];
 
   const cookingSteps = db.prepare(
-    'SELECT * FROM order_cooking_steps WHERE order_id = ? ORDER BY dish_id, step_number'
+    `SELECT * FROM order_cooking_steps cs WHERE order_id = ? ORDER BY ${MENU_ORDER_SQL}, step_number`
   ).all(orderId) as {
     step_id: number;
     dish_id: number;
@@ -197,6 +204,17 @@ export function buildOrderResponse(db: Database.Database, order: OrderRow) {
     checked: number;
     checked_at: string | null;
     assignee_user_id: number | null;
+  }[];
+
+  const events = db.prepare(
+    'SELECT * FROM order_events WHERE order_id = ? ORDER BY event_id DESC'
+  ).all(orderId) as {
+    event_id: number;
+    user_id: number;
+    type: 'add' | 'remove' | 'decline';
+    dish_name: string;
+    quantity: number;
+    created_at: string;
   }[];
 
   const pendingSwitch = findPendingSwitch(db, orderId);
@@ -217,10 +235,20 @@ export function buildOrderResponse(db: Database.Database, order: OrderRow) {
     } : null,
     items: loadOrderItems(db, [orderId]).get(orderId) ?? [],
     reviews: loadReviews(db, [orderId]).get(orderId) ?? [],
+    /** 下单之后菜单的变化，最近的在前 */
+    events: events.map((e) => ({
+      eventId: e.event_id,
+      userId: e.user_id,
+      type: e.type,
+      dishName: e.dish_name,
+      quantity: e.quantity,
+      createdAt: e.created_at,
+    })),
     shoppingItems: shoppingItems.map((si) => ({
       itemId: si.item_id,
       name: si.name,
       checked: si.checked === 1,
+      added: si.added === 1,
       createdAt: si.created_at,
       assigneeUserId: si.assignee_user_id,
     })),

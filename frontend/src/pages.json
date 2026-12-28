@@ -74,7 +74,7 @@
     {
       "path": "pages/order/cooking",
       "style": {
-        "navigationBarTitleText": "做饭步骤"
+        "navigationBarTitleText": "做菜步骤"
       }
     }
   ],

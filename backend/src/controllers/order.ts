@@ -1,4 +1,3 @@
-import type Database from 'better-sqlite3';
 import type { Request, Response } from 'express';
 import { getDb } from '../db';
 import {
@@ -12,30 +11,20 @@ import {
   toOrderSummary,
 } from '../models/order';
 import type { OrderRow, OrderStatus, RoleMode } from '../models/order';
+import { MAX_NOTES_LENGTH, MAX_QUANTITY, addDishes, removeDish } from '../models/orderItems';
+import type { ItemInput } from '../models/orderItems';
 import { parseImageUrl } from '../utils/images';
-import { buildShoppingNames } from '../utils/ingredients';
-import type { Ingredient } from '../utils/ingredients';
 import { HttpError, parseIdParam, requireCoupleSpace, requireUserId, sendData } from '../utils/http';
 
-interface ItemInput {
-  dish_id: number;
-  quantity: number;
-  notes: string;
-}
-
-const MAX_QUANTITY = 99;
-const MAX_NOTES_LENGTH = 200;
-
-const ACTIVE_STATUS_SQL = "status IN ('draft', 'pending_confirm', 'waiting_shopping', 'cooking')";
-const ACTIVE_STATUSES: OrderStatus[] = ['draft', 'pending_confirm', 'waiting_shopping', 'cooking'];
+const ACTIVE_STATUS_SQL = "status IN ('pending_confirm', 'waiting_shopping', 'cooking')";
+const ACTIVE_STATUSES: OrderStatus[] = ['pending_confirm', 'waiting_shopping', 'cooking'];
 /** 开始做饭之后不再允许切换角色 */
-const SWITCHABLE_STATUSES: OrderStatus[] = ['draft', 'pending_confirm', 'waiting_shopping'];
+const SWITCHABLE_STATUSES: OrderStatus[] = ['pending_confirm', 'waiting_shopping'];
 
 const STATUS_LABELS: Record<OrderStatus, string> = {
-  draft: '选菜中',
-  pending_confirm: '待确认',
-  waiting_shopping: '待买菜',
-  cooking: '做饭中',
+  pending_confirm: '待接单',
+  waiting_shopping: '备菜中',
+  cooking: '制作中',
   completed: '已完成',
   cancelled: '已取消',
 };
@@ -74,58 +63,9 @@ function parseItems(value: unknown): ItemInput[] {
 }
 
 /**
- * 整体替换订单菜品，并重新生成购物清单和烹饪步骤。须在事务中调用。
- */
-function replaceOrderItems(
-  db: Database.Database,
-  orderId: number,
-  coupleSpaceId: number,
-  items: ItemInput[],
-): void {
-  for (const table of ['order_items', 'shopping_items', 'order_cooking_steps']) {
-    db.prepare(`DELETE FROM ${table} WHERE order_id = ?`).run(orderId);
-  }
-
-  const findDish = db.prepare(
-    'SELECT name FROM dishes WHERE dish_id = ? AND couple_space_id = ? AND archived = 0'
-  );
-  const findIngredients = db.prepare(
-    'SELECT name, amount FROM dish_ingredients WHERE dish_id = ? ORDER BY ingredient_id'
-  );
-  const insertItem = db.prepare(
-    'INSERT INTO order_items (order_id, dish_id, quantity, notes) VALUES (?, ?, ?, ?)'
-  );
-  const insertShoppingItem = db.prepare('INSERT INTO shopping_items (order_id, name) VALUES (?, ?)');
-  const copySteps = db.prepare(
-    `INSERT INTO order_cooking_steps (order_id, dish_id, step_number, description)
-     SELECT ?, dish_id, step_number, description FROM dish_steps WHERE dish_id = ? ORDER BY step_number`
-  );
-
-  const shopping: { ingredients: Ingredient[]; quantity: number }[] = [];
-  for (const item of items) {
-    const dish = findDish.get(item.dish_id, coupleSpaceId) as { name: string } | undefined;
-    if (!dish) throw new HttpError(400, '部分菜品不存在或不属于当前情侣空间');
-
-    insertItem.run(orderId, item.dish_id, item.quantity, item.notes);
-    copySteps.run(orderId, item.dish_id);
-
-    const ingredients = findIngredients.all(item.dish_id) as Ingredient[];
-    shopping.push({
-      // 没有登记食材的菜，用一条占位提醒
-      ingredients: ingredients.length > 0 ? ingredients : [{ name: `${dish.name}食材`, amount: '' }],
-      quantity: item.quantity,
-    });
-  }
-
-  for (const name of buildShoppingNames(shopping)) {
-    insertShoppingItem.run(orderId, name);
-  }
-}
-
-/**
  * POST /api/orders
- * Create a new order in draft status, optionally with its dishes.
- * Body: { role_mode, items?: [{ dish_id, quantity, notes? }] }
+ * 下单。交给另一半做时等TA接单；下单的人自己做或一起做，不用自己给自己接单，直接开始备菜。
+ * Body: { role_mode, items: [{ dish_id, quantity, notes? }] }
  * 点餐者 / 做饭者由服务端根据 role_mode 推导，不信任客户端传入的用户 ID。
  */
 export function createOrder(req: Request, res: Response): void {
@@ -134,7 +74,7 @@ export function createOrder(req: Request, res: Response): void {
 
   const { role_mode: roleMode, items: rawItems } = req.body as { role_mode?: unknown; items?: unknown };
   if (!isRoleMode(roleMode)) throw new HttpError(400, '无效的角色模式');
-  const items = rawItems === undefined ? [] : parseItems(rawItems);
+  const items = parseItems(rawItems);
 
   const db = getDb();
 
@@ -142,20 +82,21 @@ export function createOrder(req: Request, res: Response): void {
     `SELECT order_id FROM orders WHERE couple_space_id = ? AND ${ACTIVE_STATUS_SQL}`
   ).get(coupleSpaceId) as { order_id: number } | undefined;
   if (existing) {
-    throw new HttpError(400, '当前已有进行中的订单，请先完成或取消后再创建新订单', {
+    throw new HttpError(400, '这顿已经点过了，想吃别的可以加菜', {
       orderId: existing.order_id,
     });
   }
 
   const { dinerId, cookId } = resolveRoles(roleMode, userId, partnerId);
+  const status: OrderStatus = cookId !== null && cookId !== userId ? 'pending_confirm' : 'waiting_shopping';
 
   // 订单和菜品一起写入，任何一步失败都不会留下空订单
   const orderId = db.transaction(() => {
     const result = db.prepare(
-      'INSERT INTO orders (couple_space_id, creator_user_id, diner_user_id, cook_user_id, role_mode) VALUES (?, ?, ?, ?, ?)'
-    ).run(coupleSpaceId, userId, dinerId, cookId, roleMode);
+      'INSERT INTO orders (couple_space_id, creator_user_id, diner_user_id, cook_user_id, role_mode, status) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(coupleSpaceId, userId, dinerId, cookId, roleMode, status);
     const id = Number(result.lastInsertRowid);
-    if (items.length > 0) replaceOrderItems(db, id, coupleSpaceId, items);
+    addDishes(db, { orderId: id, coupleSpaceId, added: false }, items);
     return id;
   })();
 
@@ -177,26 +118,73 @@ export function getCurrentOrder(req: Request, res: Response): void {
   sendData(res, order ? buildOrderResponse(db, order) : null);
 }
 
+/** 取进行中的订单，已经结束的不能再改菜单 */
+function findActiveOrder(req: Request): OrderRow {
+  const { coupleSpaceId } = requireCoupleSpace(req);
+  const order = findOrder(getDb(), parseIdParam(req, '订单'), coupleSpaceId);
+  if (!ACTIVE_STATUSES.includes(order.status)) throw new HttpError(400, '这顿已经结束了，重新下一单吧');
+  return order;
+}
+
+/** 记下菜单的变化。须在事务中调用 */
+function logMenuChange(
+  order: OrderRow,
+  userId: number,
+  type: 'add' | 'remove' | 'decline',
+  dishes: { name: string; quantity: number }[],
+): void {
+  const db = getDb();
+  const insert = db.prepare(
+    'INSERT INTO order_events (order_id, user_id, type, dish_name, quantity) VALUES (?, ?, ?, ?, ?)'
+  );
+  for (const dish of dishes) insert.run(order.order_id, userId, type, dish.name, dish.quantity);
+  db.prepare("UPDATE orders SET updated_at = datetime('now') WHERE order_id = ?").run(order.order_id);
+}
+
 /**
- * PUT|PATCH /api/orders/:id/items
- * Replace the dish list of a draft order.
+ * POST /api/orders/:id/items
+ * 加菜：开饭之前两个人随时都可以加，缺的食材会补进买菜清单。
  * Body: { items: [{ dish_id, quantity, notes? }] }
  */
-export function updateOrderItems(req: Request, res: Response): void {
-  const { coupleSpaceId } = requireCoupleSpace(req);
-  const orderId = parseIdParam(req, '订单');
+export function addOrderItems(req: Request, res: Response): void {
+  const userId = requireUserId(req);
   const items = parseItems((req.body as { items?: unknown }).items);
+  const order = findActiveOrder(req);
 
   const db = getDb();
-  const order = findOrder(db, orderId, coupleSpaceId);
-  if (order.status !== 'draft') throw new HttpError(400, '只能修改草稿状态的订单');
-
   db.transaction(() => {
-    replaceOrderItems(db, orderId, coupleSpaceId, items);
-    db.prepare("UPDATE orders SET updated_at = datetime('now') WHERE order_id = ?").run(orderId);
+    const dishes = addDishes(db, {
+      orderId: order.order_id,
+      coupleSpaceId: order.couple_space_id,
+      // 还没接单时，做饭的人接单看到的就是完整的菜单，不用特别标出
+      added: order.status !== 'pending_confirm',
+    }, items);
+    logMenuChange(order, userId, 'add', dishes);
   })();
 
-  sendData(res, buildOrderResponse(db, findOrder(db, orderId, coupleSpaceId)));
+  sendData(res, buildOrderResponse(db, findOrder(db, order.order_id, order.couple_space_id)));
+}
+
+/**
+ * DELETE /api/orders/:id/items/:itemId
+ * 去掉一道菜。接单之前两个人都可以，接单之后只有做饭的人可以。
+ */
+export function removeOrderItem(req: Request, res: Response): void {
+  const userId = requireUserId(req);
+  const order = findActiveOrder(req);
+  const isCook = order.cook_user_id === null || order.cook_user_id === userId;
+  if (order.status !== 'pending_confirm' && !isCook) {
+    throw new HttpError(403, '已经接单了，想去掉的话跟做饭的人说一声');
+  }
+
+  const db = getDb();
+  db.transaction(() => {
+    const dish = removeDish(db, order.order_id, Number(req.params.itemId));
+    const declined = order.cook_user_id === userId && order.diner_user_id !== userId;
+    logMenuChange(order, userId, declined ? 'decline' : 'remove', [dish]);
+  })();
+
+  sendData(res, buildOrderResponse(db, findOrder(db, order.order_id, order.couple_space_id)));
 }
 
 /**
@@ -233,10 +221,9 @@ export function getOrderById(req: Request, res: Response): void {
 
 interface Transition {
   from: OrderStatus[];
-  /** 目标状态，可以根据订单和操作人决定 */
-  to: OrderStatus | ((order: OrderRow, userId: number) => OrderStatus);
+  to: OrderStatus;
   /** 额外校验，不通过时抛出 HttpError */
-  guard?: (order: OrderRow, userId: number, db: Database.Database) => void;
+  guard?: (order: OrderRow, userId: number) => void;
 }
 
 /** 只有做饭的人可以操作；「一起做」时 cook_user_id 为 null，双方都可以 */
@@ -246,14 +233,8 @@ function requireCook(order: OrderRow, userId: number): void {
   }
 }
 
-function requireDishes(order: OrderRow, _userId: number, db: Database.Database): void {
-  if (!db.prepare('SELECT 1 FROM order_items WHERE order_id = ?').get(order.order_id)) {
-    throw new HttpError(400, '订单里还没有菜品，请先选菜');
-  }
-}
-
 /** 生成一个订单状态流转的处理函数 */
-function transition({ from, to: target, guard }: Transition) {
+function transition({ from, to, guard }: Transition) {
   return (req: Request, res: Response): void => {
     const { coupleSpaceId } = requireCoupleSpace(req);
     const userId = requireUserId(req);
@@ -264,8 +245,7 @@ function transition({ from, to: target, guard }: Transition) {
     if (!from.includes(order.status)) {
       throw new HttpError(400, `订单当前为「${STATUS_LABELS[order.status]}」，无法执行此操作`);
     }
-    guard?.(order, userId, db);
-    const to = typeof target === 'function' ? target(order, userId) : target;
+    guard?.(order, userId);
 
     db.transaction(() => {
       db.prepare(
@@ -292,14 +272,6 @@ function transition({ from, to: target, guard }: Transition) {
     sendData(res, buildOrderResponse(db, findOrder(db, orderId, coupleSpaceId)));
   };
 }
-
-/** 交给另一半做时要等TA接单；提交的人自己做或一起做，不用自己给自己接单 */
-function statusAfterSubmit(order: OrderRow, userId: number): OrderStatus {
-  return order.cook_user_id !== null && order.cook_user_id !== userId ? 'pending_confirm' : 'waiting_shopping';
-}
-
-/** POST /api/orders/:id/submit — draft → pending_confirm 或 waiting_shopping */
-export const submitOrder = transition({ from: ['draft'], to: statusAfterSubmit, guard: requireDishes });
 
 /** POST /api/orders/:id/confirm — pending_confirm → waiting_shopping（做饭者） */
 export const confirmOrder = transition({ from: ['pending_confirm'], to: 'waiting_shopping', guard: requireCook });

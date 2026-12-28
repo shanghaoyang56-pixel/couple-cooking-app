@@ -1,23 +1,29 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { getCurrentOrder } from '../api/order'
 import type { OrderDetail } from '../api/order'
+import { announceMenuChanges } from '../utils/menuChanges'
 
-/** 正在进行的这一餐，点菜相关的页面共用 */
+/** 正在进行的这一餐，点菜相关的页面共用。有这一餐时再选的菜都算加菜 */
 export const useMealStore = defineStore('meal', () => {
   const currentOrder = ref<OrderDetail | null>(null)
   const loaded = ref(false)
 
-  /** 还没提交的订单，两个人都可以继续往里加菜 */
-  const draft = computed(() => (currentOrder.value?.status === 'draft' ? currentOrder.value : null))
-  /** 已经提交的订单结束之前，不能再点菜 */
-  const canPick = computed(() => loaded.value && (!currentOrder.value || draft.value !== null))
+  function set(order: OrderDetail | null) {
+    currentOrder.value = order
+    loaded.value = true
+  }
 
   async function refresh() {
     const res = await getCurrentOrder()
     if (!res.success) return
-    currentOrder.value = res.data ?? null
-    loaded.value = true
+    set(res.data ?? null)
+    announceMenuChanges(currentOrder.value)
+  }
+
+  /** 这顿已经点了几份 */
+  function orderedCount(dishId: number): number {
+    return currentOrder.value?.items.find((i) => i.dishId === dishId)?.quantity ?? 0
   }
 
   function clear() {
@@ -25,5 +31,5 @@ export const useMealStore = defineStore('meal', () => {
     loaded.value = false
   }
 
-  return { currentOrder, loaded, draft, canPick, refresh, clear }
+  return { currentOrder, loaded, set, refresh, orderedCount, clear }
 })

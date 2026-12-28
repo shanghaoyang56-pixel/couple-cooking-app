@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { Request, Response } from 'express';
 import { getDb } from '../db';
 import { assignRest, parseAssignee, requireActiveOrder, setAssignee } from '../models/claim';
-import { findOrder, type OrderRow, type OrderStatus } from '../models/order';
+import { MENU_ORDER_SQL, findOrder, type OrderRow, type OrderStatus } from '../models/order';
 import { HttpError, parseIdParam, requireCoupleSpace, requireUserId, sendData } from '../utils/http';
 
 interface CookingStepRow {
@@ -46,14 +46,18 @@ function findCookingStep(req: Request): CookingStepRow & { order_status: OrderSt
 /** 订单的全部步骤，按菜品分组 */
 function buildCookingSteps(db: Database.Database, order: OrderRow) {
   const steps = db.prepare(
-    `SELECT cs.*, d.name AS dish_name, d.image_url AS dish_image_url
+    `SELECT cs.*, d.name AS dish_name, d.image_url AS dish_image_url,
+       EXISTS (
+         SELECT 1 FROM order_items oi WHERE oi.order_id = cs.order_id AND oi.dish_id = cs.dish_id AND oi.added = 1
+       ) AS dish_added
      FROM order_cooking_steps cs
      JOIN dishes d ON cs.dish_id = d.dish_id
      WHERE cs.order_id = ?
-     ORDER BY cs.dish_id, cs.step_number`
+     ORDER BY ${MENU_ORDER_SQL}, cs.step_number`
   ).all(order.order_id) as (CookingStepRow & {
     dish_name: string;
     dish_image_url: string;
+    dish_added: number;
   })[];
 
   const dishes = new Map<
@@ -62,6 +66,8 @@ function buildCookingSteps(db: Database.Database, order: OrderRow) {
       dishId: number;
       dishName: string;
       imageUrl: string;
+      /** 接单之后才加的 */
+      added: boolean;
       steps: ReturnType<typeof toCookingStep>[];
     }
   >();
@@ -72,6 +78,7 @@ function buildCookingSteps(db: Database.Database, order: OrderRow) {
         dishId: step.dish_id,
         dishName: step.dish_name,
         imageUrl: step.dish_image_url,
+        added: step.dish_added === 1,
         steps: [],
       };
       dishes.set(step.dish_id, group);
@@ -102,6 +109,31 @@ export function getCookingSteps(req: Request, res: Response): void {
   sendData(res, buildCookingSteps(db, findOrder(db, parseIdParam(req, '订单'), coupleSpaceId)));
 }
 
+function parseDishId(req: Request): number {
+  const { dish_id: dishId } = (req.body ?? {}) as { dish_id?: unknown };
+  if (typeof dishId !== 'number' || !Number.isInteger(dishId)) throw new HttpError(400, '无效的菜品ID');
+  return dishId;
+}
+
+/**
+ * PUT /api/orders/:id/cooking-steps/finish
+ * 一道菜做好了，把剩下的步骤一次勾完。
+ * Body: { dish_id: number }
+ */
+export function finishDish(req: Request, res: Response): void {
+  const { coupleSpaceId } = requireCoupleSpace(req);
+  const dishId = parseDishId(req);
+
+  const db = getDb();
+  const order = findOrder(db, parseIdParam(req, '订单'), coupleSpaceId);
+  if (order.status !== 'cooking') throw new HttpError(400, '只有制作中的订单可以勾选步骤');
+  db.prepare(
+    `UPDATE order_cooking_steps SET checked = 1, checked_at = datetime('now')
+     WHERE order_id = ? AND dish_id = ? AND checked = 0`
+  ).run(order.order_id, dishId);
+  sendData(res, buildCookingSteps(db, order));
+}
+
 /**
  * PUT /api/orders/:id/cooking-steps/claim
  * 把一道菜里还没做、也没人负责的步骤一次分给一个人，已经分好的不变。
@@ -110,8 +142,7 @@ export function getCookingSteps(req: Request, res: Response): void {
 export function claimDishSteps(req: Request, res: Response): void {
   const { coupleSpaceId } = requireCoupleSpace(req);
   const userId = requireUserId(req);
-  const { dish_id: dishId } = (req.body ?? {}) as { dish_id?: unknown };
-  if (typeof dishId !== 'number' || !Number.isInteger(dishId)) throw new HttpError(400, '无效的菜品ID');
+  const dishId = parseDishId(req);
   const assigneeId = parseAssignee(req);
 
   const db = getDb();
@@ -146,7 +177,7 @@ export function checkCookingStep(req: Request, res: Response): void {
   if (typeof checked !== 'boolean') throw new HttpError(400, 'checked 必须为布尔值');
 
   const found = findCookingStep(req);
-  if (found.order_status !== 'cooking') throw new HttpError(400, '只有烹饪中的订单可以勾选步骤');
+  if (found.order_status !== 'cooking') throw new HttpError(400, '只有制作中的订单可以勾选步骤');
 
   const db = getDb();
   const step = db.prepare(

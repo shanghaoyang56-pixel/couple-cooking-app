@@ -25,7 +25,18 @@
         TA想吃
       </text>
       <view class="dish-bottom">
-        <text class="dish-meta">{{ dish.cookedCount ? `一起吃过 ${dish.cookedCount} 次` : dishMeta(dish) }}</text>
+        <text
+          v-if="ordered"
+          class="dish-meta ordered"
+        >
+          这顿已点 ×{{ ordered }}
+        </text>
+        <text
+          v-else
+          class="dish-meta"
+        >
+          {{ dish.cookedCount ? `一起吃过 ${dish.cookedCount} 次` : dishMeta(dish) }}
+        </text>
         <QuantityStepper
           v-if="pickable"
           :value="cart.quantityOf(dish.dishId)"
@@ -43,6 +54,7 @@ import type { DishItem } from '../api/dish'
 import QuantityStepper from './QuantityStepper.vue'
 import WishButton from './WishButton.vue'
 import { useCartStore } from '../stores/cart'
+import { useMealStore } from '../stores/meal'
 import { dishImage, dishMeta } from '../utils/dish'
 
 const props = defineProps<{
@@ -59,6 +71,8 @@ const emit = defineEmits<{
 }>()
 
 const cart = useCartStore()
+/** 这顿已经点了几份 */
+const ordered = computed(() => useMealStore().orderedCount(props.dish.dishId))
 
 const wished = computed(() => !!props.dish.wishedBy?.includes(props.currentUserId))
 const partnerWished = computed(() => !!props.dish.wishedBy?.some((id) => id !== props.currentUserId))
@@ -136,5 +150,10 @@ const partnerWished = computed(() => !!props.dish.wishedBy?.some((id) => id !== 
 .dish-meta {
   font-size: 22rpx;
   color: var(--ink-3);
+}
+
+.dish-meta.ordered {
+  font-weight: 600;
+  color: var(--on-primary);
 }
 </style>

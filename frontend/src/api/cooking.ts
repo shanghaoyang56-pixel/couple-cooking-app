@@ -17,6 +17,8 @@ export interface DishStepsGroup {
   dishId: number
   dishName: string
   imageUrl: string
+  /** 接单之后才加的 */
+  added: boolean
   steps: CookingStepData[]
 }
 
@@ -60,6 +62,15 @@ export function claimCookingStep(stepId: number, assignee: Assignee | null) {
     url: `/cooking-steps/${stepId}/claim`,
     method: 'PUT',
     data: { assignee },
+  })
+}
+
+/** PUT /api/orders/:id/cooking-steps/finish — 一道菜做好了，剩下的步骤一次勾完 */
+export function finishDish(orderId: number, dishId: number) {
+  return request<CookingStepsResponse>({
+    url: `/orders/${orderId}/cooking-steps/finish`,
+    method: 'PUT',
+    data: { dish_id: dishId },
   })
 }
 

@@ -1,5 +1,6 @@
 <template>
-  <view>
+  <!-- 这顿已经点好、又没有要加的菜时，不占底部 -->
+  <view v-if="cart.count > 0 || !meal.currentOrder">
     <view
       class="cart-bar"
       :class="{ 'above-tab-bar': aboveTabBar }"
@@ -20,19 +21,14 @@
       </view>
       <view class="cart-text">
         <text class="cart-title">{{ title }}</text>
-        <text
-          v-if="hint"
-          class="cart-hint"
-        >
-          {{ hint }}
-        </text>
+        <text class="cart-hint">{{ hint }}</text>
       </view>
       <view
         class="cart-btn"
-        :class="{ disabled: !buttonText }"
+        :class="{ disabled: cart.count === 0 || adding }"
         @tap.stop="handleButton"
       >
-        <text>{{ buttonText || '去下单' }}</text>
+        <text>{{ buttonText }}</text>
       </view>
     </view>
 
@@ -47,7 +43,7 @@
         @tap.stop
       >
         <view class="ui-sheet-header">
-          <text class="ui-h2">已选的菜</text>
+          <text class="ui-h2">{{ meal.currentOrder ? '要加的菜' : '已选的菜' }}</text>
           <text
             class="ui-sheet-action"
             @tap="cart.clear()"
@@ -69,7 +65,17 @@
               :src="dishImage(item.dish)"
               mode="aspectFill"
             />
-            <text class="cart-name">{{ item.dish.name }}</text>
+            <view class="cart-info">
+              <text class="cart-name">{{ item.dish.name }}</text>
+              <!-- 新下单时在确认页写备注 -->
+              <input
+                v-if="meal.currentOrder"
+                v-model="item.notes"
+                class="cart-notes"
+                maxlength="50"
+                placeholder="口味备注，比如少放辣"
+              >
+            </view>
             <QuantityStepper
               :value="item.quantity"
               @decrease="cart.remove(item.dish.dishId)"
@@ -79,9 +85,10 @@
         </scroll-view>
         <view
           class="ui-btn primary"
-          @tap="goCheckout"
+          :class="{ disabled: adding }"
+          @tap="handleButton"
         >
-          <text>去下单</text>
+          <text>{{ buttonText }}</text>
         </view>
       </view>
     </view>
@@ -91,11 +98,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import QuantityStepper from './QuantityStepper.vue'
+import { addOrderItems } from '../api/order'
 import { useCartStore } from '../stores/cart'
 import { useMealStore } from '../stores/meal'
 import { useUserStore } from '../stores/user'
 import { dishImage } from '../utils/dish'
-import { orderHeadline } from '../utils/order'
 
 defineProps<{
   /** 所在页面底部有 tabBar，不用再留安全区 */
@@ -108,40 +115,56 @@ const userStore = useUserStore()
 
 const showSheet = ref(false)
 
+/** 正在把菜加进这顿，防止重复点击 */
+const adding = ref(false)
+
 const title = computed(() => {
-  if (!meal.canPick && meal.currentOrder) {
-    return orderHeadline(meal.currentOrder, userStore.profile?.userId ?? 0)
-  }
-  if (cart.count > 0) return `已选 ${cart.items.length} 道菜`
-  return meal.draft ? `这一餐有 ${meal.draft.items.length} 道菜，还没提交` : '还没有选菜'
+  if (cart.count === 0) return '还没有选菜'
+  return meal.currentOrder ? `加 ${cart.items.length} 道菜` : `已选 ${cart.items.length} 道菜`
 })
-
 const hint = computed(() => {
-  if (!meal.canPick) return ''
-  if (cart.count > 0) return '点这里看看选了什么'
-  return meal.draft ? '还可以继续加菜' : '点 + 把想吃的加进来'
+  if (cart.count === 0) return '点 + 把想吃的加进来'
+  return meal.currentOrder ? '加到正在进行的这一单' : '点这里看看选了什么'
 })
-
-/** 空字符串表示现在还不能点 */
 const buttonText = computed(() => {
-  if (!meal.canPick) return meal.currentOrder ? '看进度' : ''
-  if (cart.count > 0) return '去下单'
-  return meal.draft ? '去看看' : ''
+  if (adding.value) return '加菜中...'
+  return meal.currentOrder ? '加菜' : '去下单'
 })
-
-function goCheckout() {
-  showSheet.value = false
-  uni.navigateTo({ url: '/pages/order/create' })
-}
 
 function handleBar() {
-  if (meal.canPick && cart.count > 0) showSheet.value = true
+  if (cart.count > 0) showSheet.value = true
 }
 
 function handleButton() {
-  if (!buttonText.value) return
-  if (meal.canPick && cart.count > 0) goCheckout()
-  else uni.navigateTo({ url: `/pages/order/detail?id=${meal.currentOrder?.orderId}` })
+  if (cart.count === 0) return
+  if (meal.currentOrder) {
+    addToOrder(meal.currentOrder.orderId)
+  } else {
+    showSheet.value = false
+    uni.navigateTo({ url: '/pages/order/create' })
+  }
+}
+
+async function addToOrder(orderId: number) {
+  if (adding.value) return
+  adding.value = true
+  try {
+    const res = await addOrderItems(orderId, cart.toOrderItems())
+    if (res.success && res.data) {
+      meal.set(res.data)
+      cart.clear()
+      showSheet.value = false
+      uni.showToast({ title: userStore.partner ? '加好了，TA会看到' : '加好了', icon: 'none' })
+    } else {
+      uni.showToast({ title: res.message || '没有加上，再试一次', icon: 'none' })
+      // 多半是这顿刚刚吃完或取消了，选的菜留着，可以重新下单
+      await meal.refresh()
+    }
+  } catch {
+    uni.showToast({ title: '网络错误，再试一次', icon: 'none' })
+  } finally {
+    adding.value = false
+  }
 }
 </script>
 
@@ -260,9 +283,20 @@ function handleButton() {
   border-radius: 20rpx;
 }
 
-.cart-name {
+.cart-info {
   flex: 1;
   min-width: 0;
+}
+
+.cart-notes {
+  height: 48rpx;
+  margin-top: 4rpx;
+  font-size: 24rpx;
+  color: var(--ink);
+}
+
+.cart-name {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

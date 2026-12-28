@@ -93,21 +93,16 @@ test('每个新建的情侣空间都有带步骤的默认菜品', async () => {
   }
 });
 
-test('完整流程：下单 → 提交 → 确认 → 买菜 → 做饭 → 完成 → 历史', async () => {
+test('完整流程：下单 → 接单 → 买菜 → 做饭 → 完成 → 历史', async () => {
   const { a, b, dishIds } = await createCouple();
-  const orderId = await createOrder(a.token, 'self_order_partner_cook', dishIds.slice(0, 1));
-
-  // 小程序只能发 PUT，PATCH 保留兼容
-  for (const method of ['PUT', 'PATCH']) {
-    const updated = await call(a.token, method, `/orders/${orderId}/items`, {
-      items: [{ dish_id: dishIds[0], quantity: 2 }, { dish_id: dishIds[1], quantity: 1 }],
-    });
-    assert.equal(updated.status, 200);
-    assert.equal(updated.data.items.length, 2);
-    assert.ok(updated.data.shoppingItems.length > 0);
-  }
-
-  assert.equal((await call(a.token, 'POST', `/orders/${orderId}/submit`)).data.status, 'pending_confirm');
+  const placed = await call(a.token, 'POST', '/orders', {
+    role_mode: 'self_order_partner_cook',
+    items: [{ dish_id: dishIds[0], quantity: 2 }, { dish_id: dishIds[1], quantity: 1 }],
+  });
+  const { orderId } = placed.data;
+  assert.equal(placed.data.status, 'pending_confirm');
+  assert.equal(placed.data.items.length, 2);
+  assert.ok(placed.data.shoppingItems.length > 0);
   assert.equal((await call(b.token, 'GET', '/orders/current')).data.orderId, orderId);
   assert.equal((await call(b.token, 'POST', `/orders/${orderId}/confirm`)).data.status, 'waiting_shopping');
 
@@ -148,7 +143,7 @@ test('完整流程：下单 → 提交 → 确认 → 买菜 → 做饭 → 完�
   assert.equal((await call(a.token, 'GET', '/orders/current')).data, null);
 
   const second = await createOrder(b.token, 'together', [dishIds[2]]);
-  for (const action of ['submit', 'start-cooking', 'complete']) {
+  for (const action of ['start-cooking', 'complete']) {
     assert.equal((await call(b.token, 'POST', `/orders/${second}/${action}`)).status, 200);
   }
   const history = await call(b.token, 'GET', '/orders/history');
@@ -162,7 +157,6 @@ test('完整流程：下单 → 提交 → 确认 → 买菜 → 做饭 → 完�
 test('只有做饭的人能确认接单和开始做饭', async () => {
   const { a, b, dishIds } = await createCouple();
   const orderId = await createOrder(a.token, 'self_order_partner_cook', dishIds.slice(0, 1));
-  await call(a.token, 'POST', `/orders/${orderId}/submit`);
 
   assert.equal((await call(a.token, 'POST', `/orders/${orderId}/confirm`)).status, 403);
   assert.equal((await call(b.token, 'POST', `/orders/${orderId}/confirm`)).status, 200);
@@ -172,25 +166,20 @@ test('只有做饭的人能确认接单和开始做饭', async () => {
 
 test('交给另一半做才需要接单，自己做或一起做直接开始买菜', async () => {
   const { a, b, dishIds } = await createCouple();
-  // [创建时的分工, 谁来提交, 提交后的状态]
-  const cases: [string, string, string][] = [
-    ['self_order_partner_cook', a.token, 'pending_confirm'],
-    ['self_order_partner_cook', b.token, 'waiting_shopping'], // b 自己做，也是 b 提交的
-    ['partner_order_self_cook', a.token, 'waiting_shopping'],
-    ['partner_order_self_cook', b.token, 'pending_confirm'],
-    ['together', a.token, 'waiting_shopping'],
-    ['self_order_self_cook', a.token, 'waiting_shopping'],
+  const cases: [string, string][] = [
+    ['self_order_partner_cook', 'pending_confirm'],
+    ['partner_order_self_cook', 'waiting_shopping'],
+    ['together', 'waiting_shopping'],
+    ['self_order_self_cook', 'waiting_shopping'],
   ];
-  for (const [mode, submitter, expected] of cases) {
+  for (const [mode, expected] of cases) {
     const orderId = await createOrder(a.token, mode, dishIds.slice(0, 1));
-    const submitted = await call(submitter, 'POST', `/orders/${orderId}/submit`);
-    assert.equal(submitted.data.status, expected, `${mode} 提交后`);
+    assert.equal((await call(a.token, 'GET', `/orders/${orderId}`)).data.status, expected, `${mode} 下单后`);
     await call(a.token, 'POST', `/orders/${orderId}/cancel`);
   }
 
   // 等接单时换人做，对方同意就算说好了
   const orderId = await createOrder(a.token, 'self_order_partner_cook', dishIds.slice(0, 1));
-  await call(a.token, 'POST', `/orders/${orderId}/submit`);
   await call(b.token, 'POST', `/orders/${orderId}/role-switch/request`, { requested_role_mode: 'self_order_partner_cook' });
   const approved = await call(a.token, 'POST', `/orders/${orderId}/role-switch/confirm`);
   assert.equal(approved.data.order.cookUserId, a.userId);
@@ -198,29 +187,138 @@ test('交给另一半做才需要接单，自己做或一起做直接开始买�
 });
 
 test('点餐者和做饭者由服务端推导，忽略客户端传入的用户 ID', async () => {
-  const { a, b } = await createCouple();
+  const { a, b, dishIds } = await createCouple();
   const res = await call(a.token, 'POST', '/orders', {
+    items: [{ dish_id: dishIds[0], quantity: 1 }],
     role_mode: 'partner_order_self_cook', diner_user_id: 9999, cook_user_id: 9999,
   });
   assert.equal(res.data.dinerUserId, b.userId);
   assert.equal(res.data.cookUserId, a.userId);
 });
 
-test('空订单不能提交，取消后可以重新下单', async () => {
-  const { a, b } = await createCouple();
-  const orderId = await createOrder(a.token, 'together', []).catch(() => 0);
-  assert.equal(orderId, 0, 'items 为空数组应被拒绝');
+test('没有选菜不能下单；一顿只有一单，取消后可以重新下单', async () => {
+  const { a, b, dishIds } = await createCouple();
+  assert.equal((await call(a.token, 'POST', '/orders', { role_mode: 'together' })).status, 400);
+  assert.equal((await call(a.token, 'POST', '/orders', { role_mode: 'together', items: [] })).status, 400);
 
-  const draft = await call(a.token, 'POST', '/orders', { role_mode: 'together' });
-  assert.equal((await call(a.token, 'POST', `/orders/${draft.data.orderId}/submit`)).status, 400);
-
-  const conflict = await call(b.token, 'POST', '/orders', { role_mode: 'together' });
+  const orderId = await createOrder(a.token, 'together', dishIds.slice(0, 1));
+  const body = { role_mode: 'together', items: [{ dish_id: dishIds[1], quantity: 1 }] };
+  const conflict = await call(b.token, 'POST', '/orders', body);
   assert.equal(conflict.status, 400);
-  assert.equal(conflict.data.orderId, draft.data.orderId);
+  assert.equal(conflict.data.orderId, orderId);
 
-  assert.equal((await call(b.token, 'POST', `/orders/${draft.data.orderId}/cancel`)).data.status, 'cancelled');
-  assert.equal((await call(b.token, 'POST', `/orders/${draft.data.orderId}/cancel`)).status, 400);
-  assert.equal((await call(b.token, 'POST', '/orders', { role_mode: 'together' })).status, 201);
+  assert.equal((await call(b.token, 'POST', `/orders/${orderId}/cancel`)).data.status, 'cancelled');
+  assert.equal((await call(b.token, 'POST', `/orders/${orderId}/cancel`)).status, 400);
+  assert.equal((await call(b.token, 'POST', '/orders', body)).status, 201);
+});
+
+const shoppingNames = (order: ApiResult) =>
+  order.data.shoppingItems.map((i: { name: string }) => i.name);
+
+test('加菜：开饭前随时能加，只补缺的食材，买好的和做完的不变', async () => {
+  const { a, b } = await createCouple();
+  const make = async (name: string, ingredients: [string, string][], steps: string[]) =>
+    (await call(a.token, 'POST', '/dishes', {
+      ...NEW_DISH,
+      name,
+      ingredients: ingredients.map(([n, amount]) => ({ name: n, amount })),
+      steps: steps.map((description) => ({ description })),
+    })).data.dishId as number;
+  const egg = await make('测试炒蛋', [['鸡蛋', '3个'], ['盐', '适量'], ['油', '10克']], ['打蛋', '炒']);
+  const soup = await make('测试蛋汤', [['鸡蛋', '2个'], ['盐', '适量'], ['油', '5克'], ['紫菜', '1把']], []);
+  const rice = await make('测试米饭', [['米', '1杯']], ['煮']);
+
+  const orderId = (await call(a.token, 'POST', '/orders', {
+    role_mode: 'self_order_partner_cook', items: [{ dish_id: egg, quantity: 1, notes: '少盐' }],
+  })).data.orderId;
+  const url = `/orders/${orderId}/items`;
+  const add = (token: string, dishId: number, quantity = 1, notes = '') =>
+    call(token, 'POST', url, { items: [{ dish_id: dishId, quantity, notes }] });
+
+  // 接单前：合成一份完整的菜单，不标「加菜」
+  let order = await add(b.token, rice);
+  assert.equal(order.status, 200, order.message);
+  assert.equal(order.data.status, 'pending_confirm');
+  assert.deepEqual(order.data.items.map((i: { added: boolean }) => i.added), [false, false]);
+  assert.deepEqual(shoppingNames(order), ['鸡蛋 3个', '盐 适量', '油 10克', '米 1杯']);
+
+  // 买菜时：鸡蛋和盐买好了，油还没买
+  await call(b.token, 'POST', `/orders/${orderId}/confirm`);
+  for (const item of order.data.shoppingItems.slice(0, 2)) {
+    await call(b.token, 'PUT', `/shopping-items/${item.itemId}/check`, { checked: true });
+  }
+  order = await add(a.token, soup);
+  assert.deepEqual(
+    order.data.shoppingItems.map((i: { name: string; checked: boolean }) => [i.name, i.checked]),
+    [['鸡蛋 3个', true], ['盐 适量', true], ['油 15克', false], ['米 1杯', false], ['鸡蛋 2个', false], ['紫菜 1把', false]],
+  );
+  const list = await call(b.token, 'GET', `/orders/${orderId}/shopping-list`);
+  assert.deepEqual(list.data.map((i: { added: boolean }) => i.added), [false, false, true, false, true, true]);
+  assert.equal(order.data.items.at(-1).added, true);
+  assert.deepEqual(
+    order.data.events.map((e: Record<string, unknown>) => [e.userId, e.type, e.dishName, e.quantity]),
+    [[a.userId, 'add', '测试蛋汤', 1], [b.userId, 'add', '测试米饭', 1]],
+  );
+  // 没写步骤的菜也能勾选「做好了」
+  assert.deepEqual(
+    order.data.cookingSteps.filter((s: { dishId: number }) => s.dishId === soup)
+      .map((s: { description: string }) => s.description),
+    ['做好测试蛋汤'],
+  );
+
+  // 做饭时：整道做好以后又加一份，要重新做
+  const finishUrl = `/orders/${orderId}/cooking-steps/finish`;
+  assert.equal((await call(b.token, 'PUT', finishUrl, { dish_id: egg })).status, 400, '还没开始做饭');
+  await call(b.token, 'POST', `/orders/${orderId}/start-cooking`);
+  const finished = await call(b.token, 'PUT', finishUrl, { dish_id: egg });
+  assert.deepEqual(finished.data.dishes.map((d: { dishId: number }) => d.dishId), [egg, rice, soup], '后加的排在后面');
+  assert.deepEqual(finished.data.dishes.map((d: { added: boolean }) => d.added), [false, false, true]);
+  assert.equal(finished.data.progress.completed, 2);
+  order = await add(a.token, egg, 1, '多放葱');
+  const eggItem = order.data.items[0];
+  assert.deepEqual([eggItem.quantity, eggItem.notes, eggItem.added], [2, '少盐；多放葱', true]);
+  assert.ok(order.data.cookingSteps.every((s: { checked: boolean }) => !s.checked));
+
+  assert.equal((await add(a.token, egg, 98)).status, 400);
+  assert.equal((await add(a.token, 999999)).status, 400);
+  const outsider = await createCouple();
+  assert.equal((await add(outsider.a.token, rice)).status, 404);
+
+  await call(b.token, 'POST', `/orders/${orderId}/complete`);
+  assert.equal((await add(a.token, rice)).status, 400);
+});
+
+test('去掉菜：接单前都可以，接单后只有做饭的人可以，只去掉还没买的食材', async () => {
+  const { a, b, dishIds } = await createCouple();
+  const make = async (name: string, ingredients: [string, string][]) =>
+    (await call(a.token, 'POST', '/dishes', {
+      ...NEW_DISH, name, ingredients: ingredients.map(([n, amount]) => ({ name: n, amount })),
+    })).data.dishId as number;
+  const first = await make('测试甲', [['鸡蛋', '3个'], ['葱', '1根'], ['盐', '适量']]);
+  const second = await make('测试乙', [['鸡蛋', '2个'], ['葱', '1根'], ['盐', '适量'], ['米', '1杯']]);
+  const orderId = await createOrder(a.token, 'self_order_partner_cook', [first, second, dishIds[0]]);
+  const remove = (token: string, itemId: number) => call(token, 'DELETE', `/orders/${orderId}/items/${itemId}`);
+  let { data } = await call(a.token, 'GET', `/orders/${orderId}`);
+  const [one, two, three] = data.items.map((i: { itemId: number }) => i.itemId);
+
+  let order = await remove(a.token, three);
+  assert.equal(order.status, 200, order.message);
+  assert.deepEqual(shoppingNames(order), ['鸡蛋 5个', '葱 2根', '盐 适量', '米 1杯']);
+  assert.equal(order.data.events[0].type, 'remove');
+
+  await call(b.token, 'POST', `/orders/${orderId}/confirm`);
+  await call(b.token, 'POST', `/orders/${orderId}/shopping-items`, { name: '米 5斤' });
+  ({ data } = await call(b.token, 'GET', `/orders/${orderId}/shopping-list`));
+  await call(b.token, 'PUT', `/shopping-items/${data[1].itemId}/check`, { checked: true });
+
+  assert.equal((await remove(a.token, two)).status, 403);
+  order = await remove(b.token, two);
+  assert.deepEqual(shoppingNames(order), ['鸡蛋 3个', '葱 2根', '盐 适量', '米 5斤'], '买过的和手动添加的保留');
+  assert.ok(order.data.cookingSteps.every((s: { dishId: number }) => s.dishId === first));
+  assert.equal(order.data.events[0].type, 'decline');
+
+  assert.equal((await remove(b.token, two)).status, 404);
+  assert.equal((await remove(b.token, one)).status, 400, '最后一道菜不能去掉');
 });
 
 test('菜品无效时下单整体回滚，重复菜品合并数量', async () => {
@@ -269,7 +367,6 @@ test('开始做饭后不能切换角色，未处理的请求自动失效', async
   const { a, dishIds } = await createCouple();
   const orderId = await createOrder(a.token, 'self_order_self_cook', dishIds.slice(0, 1));
   await call(a.token, 'POST', `/orders/${orderId}/role-switch/request`, { requested_role_mode: 'together' });
-  await call(a.token, 'POST', `/orders/${orderId}/submit`);
   const cooking = await call(a.token, 'POST', `/orders/${orderId}/start-cooking`);
   assert.equal(cooking.data.pendingRoleSwitchRequest, null);
 
@@ -299,8 +396,10 @@ test('双方都创建了空间时仍能互相绑定；邀请码不区分大小�
 test('另一半未加入时不能选择需要对方的模式', async () => {
   const { token } = await login();
   await call(token, 'POST', '/couple/create');
-  assert.equal((await call(token, 'POST', '/orders', { role_mode: 'self_order_partner_cook' })).status, 400);
-  assert.equal((await call(token, 'POST', '/orders', { role_mode: 'self_order_self_cook' })).status, 201);
+  const { data: dishes } = await call(token, 'GET', '/dishes');
+  const items = [{ dish_id: dishes[0].dishId, quantity: 1 }];
+  assert.equal((await call(token, 'POST', '/orders', { role_mode: 'self_order_partner_cook', items })).status, 400);
+  assert.equal((await call(token, 'POST', '/orders', { role_mode: 'self_order_self_cook', items })).status, 201);
 });
 
 const NEW_DISH = {
@@ -331,8 +430,7 @@ test('自定义菜品：新增、修改、删除，删除后历史订单仍可�
   assert.deepEqual(updated.data.ingredients, []);
 
   const orderId = await createOrder(a.token, 'together', [dishId]);
-  assert.equal((await call(a.token, 'DELETE', `/dishes/${dishId}`)).status, 400, '草稿中的菜不能删除');
-  for (const action of ['submit', 'start-cooking', 'complete']) {
+  for (const action of ['start-cooking', 'complete']) {
     await call(a.token, 'POST', `/orders/${orderId}/${action}`);
   }
 
@@ -390,9 +488,10 @@ test('购物清单按食材合并，并乘以份数', async () => {
 });
 
 test('食材用量合并规则', async () => {
-  const { buildShoppingNames } = await import('../utils/ingredients');
+  const { mergeIngredients, shoppingName, addAmounts, subtractAmounts } = await import('../utils/ingredients');
   const names = (...rows: [string, string, number][]) =>
-    buildShoppingNames(rows.map(([name, amount, quantity]) => ({ ingredients: [{ name, amount }], quantity })));
+    mergeIngredients(rows.map(([name, amount, quantity]) => ({ ingredients: [{ name, amount }], quantity })))
+      .map(shoppingName);
 
   assert.deepEqual(names(['油', '0.1斤', 1], ['油', '0.2斤', 1]), ['油 0.3斤']);
   assert.deepEqual(names(['姜', '3片', 2], ['姜', '20克', 1]), ['姜 6片 + 20克']);
@@ -401,12 +500,20 @@ test('食材用量合并规则', async () => {
   assert.deepEqual(names(['蒜', '1-2瓣', 1], ['蒜', '1-2瓣', 1]), ['蒜 1-2瓣 + 1-2瓣']);
   assert.deepEqual(names(['米', '1/2杯', 1]), ['米 1/2杯']);
   assert.deepEqual(names(['酱油', '', 2]), ['酱油']);
+
+  assert.equal(addAmounts('6片 + 20克', '2片'), '8片 + 20克');
+  assert.equal(addAmounts('适量', '1根'), '1根');
+  assert.equal(addAmounts('', ''), '');
+  assert.equal(subtractAmounts('8片 + 20克', '2片'), '6片 + 20克');
+  assert.equal(subtractAmounts('0.3斤', '0.1斤'), '0.2斤');
+  assert.equal(subtractAmounts('0.3斤', '0.3斤'), '');
+  assert.equal(subtractAmounts('3个 + 1-2个', '1-2个'), '3个');
+  assert.equal(subtractAmounts('3个', '适量'), '3个');
 });
 
 test('认领任务：不能抢对方已认领的，可以整道菜认领，订单结束后不能再认领', async () => {
   const { a, b, dishIds } = await createCouple();
   const orderId = await createOrder(a.token, 'together', dishIds.slice(0, 2));
-  await call(a.token, 'POST', `/orders/${orderId}/submit`);
   await call(b.token, 'POST', `/orders/${orderId}/confirm`);
 
   const list = await call(a.token, 'GET', `/orders/${orderId}/shopping-list`);
@@ -452,7 +559,6 @@ test('认领任务：不能抢对方已认领的，可以整道菜认领，订�
 test('派给另一半：派的人可以收回，对方可以退回，剩下的可以一次分完', async () => {
   const { a, b, dishIds } = await createCouple();
   const orderId = await createOrder(a.token, 'together', dishIds.slice(0, 2));
-  await call(a.token, 'POST', `/orders/${orderId}/submit`);
   const { data: items } = await call(a.token, 'GET', `/orders/${orderId}/shopping-list`);
   assert.ok(items.length >= 4);
   const assign = (token: string, index: number, assignee: unknown) =>
@@ -486,7 +592,6 @@ test('派给另一半：派的人可以收回，对方可以退回，剩下的�
   await call(solo.token, 'POST', '/couple/create');
   const { data: dishes } = await call(solo.token, 'GET', '/dishes');
   const soloOrder = await createOrder(solo.token, 'self_order_self_cook', [dishes[0].dishId]);
-  await call(solo.token, 'POST', `/orders/${soloOrder}/submit`);
   assert.equal(
     (await call(solo.token, 'PUT', `/orders/${soloOrder}/shopping-items/claim`, { assignee: 'partner' })).status,
     400,
@@ -496,7 +601,7 @@ test('派给另一半：派的人可以收回，对方可以退回，剩下的�
 /** 从选菜到完成走一遍，返回订单 ID */
 async function finishMeal(token: string, dishIds: number[]): Promise<number> {
   const orderId = await createOrder(token, 'together', dishIds);
-  for (const step of ['submit', 'start-cooking', 'complete']) {
+  for (const step of ['start-cooking', 'complete']) {
     assert.equal((await call(token, 'POST', `/orders/${orderId}/${step}`)).status, 200);
   }
   return orderId;

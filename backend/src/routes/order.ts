@@ -4,10 +4,10 @@ import { coupleSpaceMiddleware } from '../middleware/coupleSpace';
 import {
   createOrder,
   getCurrentOrder,
-  updateOrderItems,
+  addOrderItems,
+  removeOrderItem,
   getOrderHistory,
   getOrderById,
-  submitOrder,
   confirmOrder,
   startCooking,
   completeOrder,
@@ -22,7 +22,7 @@ import {
   addShoppingItem,
   claimRestItems,
 } from '../controllers/shoppingItem';
-import { claimDishSteps, getCookingSteps } from '../controllers/cookingStep';
+import { claimDishSteps, finishDish, getCookingSteps } from '../controllers/cookingStep';
 
 export const router = Router();
 
@@ -32,9 +32,8 @@ router.use(coupleSpaceMiddleware);
 router.post('/', createOrder);
 router.get('/current', getCurrentOrder);
 router.get('/history', getOrderHistory);
-// 微信小程序的 wx.request 不支持 PATCH，因此同时提供 PUT
-router.route('/:id/items').put(updateOrderItems).patch(updateOrderItems);
-router.post('/:id/submit', submitOrder);
+router.post('/:id/items', addOrderItems);
+router.delete('/:id/items/:itemId', removeOrderItem);
 router.post('/:id/confirm', confirmOrder);
 router.post('/:id/start-cooking', startCooking);
 router.post('/:id/complete', completeOrder);
@@ -48,4 +47,5 @@ router.post('/:id/shopping-items', addShoppingItem);
 router.put('/:id/shopping-items/claim', claimRestItems);
 router.get('/:id/cooking-steps', getCookingSteps);
 router.put('/:id/cooking-steps/claim', claimDishSteps);
+router.put('/:id/cooking-steps/finish', finishDish);
 router.get('/:id', getOrderById);

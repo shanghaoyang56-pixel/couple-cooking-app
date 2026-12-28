@@ -21,9 +21,6 @@ export function inviteCard(inviteCode: string): ShareCard {
 export function orderCall(order: OrderDetail, userId: number): { label: string; title: string } {
   const dishes = dishSummary(order.items)
   const { status } = order
-  if (status === 'draft') {
-    return { label: '叫TA来选菜', title: '这餐想吃什么？你也来选几道' }
-  }
   if (order.cookUserId === null && ['pending_confirm', 'waiting_shopping', 'cooking'].includes(status)) {
     return { label: '叫TA一起做', title: `一起做饭吧：${dishes}` }
   }

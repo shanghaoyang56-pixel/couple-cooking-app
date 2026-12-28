@@ -140,7 +140,16 @@
 
       <!-- 每道菜拆成几步，做到哪一步 -->
       <view class="ui-card ui-section">
-        <text class="ui-h2">菜品清单</text>
+        <view class="dishes-header">
+          <text class="ui-h2">菜品清单</text>
+          <text
+            v-if="isActive"
+            class="ui-link"
+            @tap="goMenu"
+          >
+            加菜
+          </text>
+        </view>
         <view>
           <view
             v-for="dish in dishes"
@@ -153,7 +162,15 @@
               mode="aspectFill"
             />
             <view class="dish-info">
-              <text class="dish-name">{{ dish.name }}{{ dish.quantity > 1 ? ` ×${dish.quantity}` : '' }}</text>
+              <view class="dish-title">
+                <text class="dish-name">{{ dish.name }}{{ dish.quantity > 1 ? ` ×${dish.quantity}` : '' }}</text>
+                <text
+                  v-if="dish.added"
+                  class="ui-tag"
+                >
+                  加菜
+                </text>
+              </view>
               <text
                 v-if="dish.stepText"
                 class="ui-hint"
@@ -168,12 +185,33 @@
                 备注：{{ dish.notes }}
               </text>
             </view>
+            <text
+              v-if="removeLabel"
+              class="ui-link muted"
+              @tap="handleRemove(dish)"
+            >
+              {{ removeLabel }}
+            </text>
+          </view>
+        </view>
+        <!-- 下单之后谁改了菜单 -->
+        <view
+          v-if="order.events.length"
+          class="changes"
+        >
+          <view
+            v-for="event in order.events.slice(0, 5)"
+            :key="event.eventId"
+            class="change"
+          >
+            <text>{{ describeMenuChange(event) }}</text>
+            <text>{{ formatClock(event.createdAt) }}</text>
           </view>
         </view>
       </view>
 
       <text
-        v-if="canCancel"
+        v-if="isActive"
         class="cancel-link"
         @tap="handleCancel"
       >
@@ -192,13 +230,6 @@
           <text>换个人做</text>
         </view>
         <view
-          v-if="canSubmit"
-          class="ui-btn primary grow"
-          @tap="handleSubmit"
-        >
-          <text>{{ cookChoice(myRoleMode)?.action }}</text>
-        </view>
-        <view
           v-if="canConfirm"
           class="ui-btn primary grow"
           @tap="handleConfirm"
@@ -210,14 +241,14 @@
           class="ui-btn primary grow"
           @tap="handleStartCooking"
         >
-          <text>开始做饭</text>
+          <text>开始做菜</text>
         </view>
         <view
           v-if="canComplete"
           class="ui-btn primary grow"
           @tap="handleComplete"
         >
-          <text>完成订单</text>
+          <text>开饭啦</text>
         </view>
       </view>
     </template>
@@ -269,15 +300,16 @@ import {
   confirmRoleSwitch,
   getOrderById,
   rejectRoleSwitch,
+  removeOrderItem,
   requestRoleSwitch,
   startCooking,
-  submitOrder,
 } from '../../api/order'
 import type { OrderDetail } from '../../api/order'
 import { useUserStore } from '../../stores/user'
 import { usePolling } from '../../utils/polling'
 import { mealImages } from '../../utils/diary'
 import { dishImage } from '../../utils/dish'
+import { announceMenuChanges, describeMenuChange } from '../../utils/menuChanges'
 import {
   canUserCook,
   claimSummary,
@@ -287,6 +319,7 @@ import {
   shoppingProgress,
 } from '../../utils/order'
 import { orderCall } from '../../utils/share'
+import { formatClock } from '../../utils/time'
 import { cookChoice, describePartnerRequest, roleLabelForUser, roleModeForUser } from '../../utils/role'
 import CookPicker from '../../components/CookPicker.vue'
 import IconBubble from '../../components/IconBubble.vue'
@@ -341,6 +374,7 @@ async function fetchOrder(): Promise<string> {
   const [res] = await Promise.all([getOrderById(orderId.value), userStore.refreshPartner()])
   if (!res.success || !res.data) return res.message || '加载订单失败'
   if (current === latestUpdate) setOrder(res.data)
+  announceMenuChanges(res.data)
   return ''
 }
 
@@ -382,17 +416,29 @@ const status = computed(() => order.value?.status ?? '')
 const canSwitchRole = computed(() =>
   !!userStore.partner &&
   !pendingRequest.value &&
-  ['draft', 'pending_confirm', 'waiting_shopping'].includes(status.value)
+  ['pending_confirm', 'waiting_shopping'].includes(status.value)
 )
-const canSubmit = computed(() => status.value === 'draft')
 const canConfirm = computed(() => status.value === 'pending_confirm' && canCook.value)
 const canStartCooking = computed(() => status.value === 'waiting_shopping' && canCook.value)
-const canComplete = computed(() => status.value === 'cooking')
-const canCancel = computed(() =>
-  ['draft', 'pending_confirm', 'waiting_shopping', 'cooking'].includes(status.value)
-)
+/** 还没做完的步骤 */
+const stepsLeft = computed(() => {
+  if (!order.value) return 0
+  const { done, total } = cookingProgress(order.value)
+  return total - done
+})
+/** 由做饭的人喊开饭；都做好了但忘了点时，等着吃的人也可以 */
+const canComplete = computed(() => status.value === 'cooking' && (canCook.value || stepsLeft.value === 0))
+/** 开饭之前都可以加菜、取消 */
+const isActive = computed(() => ['pending_confirm', 'waiting_shopping', 'cooking'].includes(status.value))
+/** 去掉一道菜的按钮文字，空字符串表示不能去掉：接单之后只有做饭的人可以 */
+const removeLabel = computed(() => {
+  const current = order.value
+  if (!current || !isActive.value || current.items.length < 2) return ''
+  if (!canCook.value) return status.value === 'pending_confirm' ? '退掉' : ''
+  return current.cookUserId === currentUserId.value && current.dinerUserId !== currentUserId.value ? '做不了' : '去掉'
+})
 const showActionBar = computed(() =>
-  canSwitchRole.value || canSubmit.value || canConfirm.value || canStartCooking.value || canComplete.value
+  canSwitchRole.value || canConfirm.value || canStartCooking.value || canComplete.value
 )
 
 /** 叫另一半来做下一步，对方点开卡片直接进入这一餐 */
@@ -420,7 +466,7 @@ const tasks = computed(() => {
     ...shoppingProgress(current),
   }
   const cooking = {
-    title: '做饭步骤',
+    title: '做菜步骤',
     icon: 'pot',
     tint: 'green' as const,
     page: 'cooking',
@@ -451,6 +497,7 @@ const dishes = computed(() => {
       image: dishImage(item.dish),
       quantity: item.quantity,
       notes: item.notes,
+      added: item.added,
       stepText,
       finished,
     }
@@ -482,14 +529,46 @@ async function runAction<T>(
   }
 }
 
-const handleSubmit = () => runAction(() => submitOrder(orderId.value), '已提交', setOrder)
 const handleConfirm = () => runAction(() => confirmOrder(orderId.value), '接单啦', setOrder)
-const handleStartCooking = () => runAction(() => startCooking(orderId.value), '开始做饭', setOrder)
-const handleComplete = () => runAction(() => completeOrder(orderId.value), '完成啦！', setOrder)
+const handleStartCooking = () => runAction(() => startCooking(orderId.value), '开始做菜', setOrder)
 const handleConfirmSwitch = () =>
   runAction(() => confirmRoleSwitch(orderId.value), '换好啦', (data) => setOrder(data.order))
 const handleRejectSwitch = () =>
   runAction(() => rejectRoleSwitch(orderId.value), '先不换', (data) => setOrder(data.order))
+
+function handleComplete() {
+  const complete = () => runAction(() => completeOrder(orderId.value), '开饭啦！', setOrder)
+  if (stepsLeft.value === 0) {
+    complete()
+    return
+  }
+  uni.showModal({
+    title: '现在开饭吗',
+    content: `还有 ${stepsLeft.value} 步没有勾，确定都做好了吗？`,
+    confirmText: '开饭啦',
+    cancelText: '再等等',
+    success(res) {
+      if (res.confirm) complete()
+    },
+  })
+}
+
+function handleRemove(dish: { itemId: number; name: string }) {
+  const declining = removeLabel.value === '做不了'
+  uni.showModal({
+    title: declining ? `${dish.name}做不了吗` : `${removeLabel.value}${dish.name}吗`,
+    content: declining ? 'TA会看到这道做不了，还没买的食材也会从清单里去掉。' : '还没买的食材也会从清单里去掉。',
+    confirmText: removeLabel.value,
+    cancelText: '再想想',
+    success(res) {
+      if (res.confirm) runAction(() => removeOrderItem(orderId.value, dish.itemId), '已去掉', setOrder)
+    },
+  })
+}
+
+function goMenu() {
+  uni.switchTab({ url: '/pages/index/index' })
+}
 
 function handleCancel() {
   uni.showModal({
@@ -628,8 +707,35 @@ function openTask(page: string) {
   min-width: 0;
 }
 
+.dishes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12rpx;
+}
+
+.dish-title {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.changes {
+  padding-top: 18rpx;
+  margin-top: 14rpx;
+  border-top: 1px solid var(--line);
+}
+
+.change {
+  display: flex;
+  justify-content: space-between;
+  gap: 20rpx;
+  font-size: 24rpx;
+  line-height: 1.8;
+  color: var(--ink-3);
+}
+
 .dish-name {
-  display: block;
   font-size: 29rpx;
   font-weight: 600;
   color: var(--ink);

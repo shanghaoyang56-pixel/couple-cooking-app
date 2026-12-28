@@ -4,7 +4,7 @@
     :style="{ paddingTop: statusBarHeight + 'px' }"
   >
     <view class="header">
-      <text class="header-title">{{ meal.currentOrder ? '这顿正在准备中' : '今天吃什么呀' }}</text>
+      <text class="header-title">{{ title }}</text>
     </view>
 
     <!-- 正在进行的这一餐 -->
@@ -48,7 +48,7 @@
             src="/static/icon/cat-add.png"
             mode="aspectFit"
           />
-          <text>加菜</text>
+          <text>新菜谱</text>
         </view>
       </scroll-view>
 
@@ -77,10 +77,10 @@
           <template v-if="section.name === TODAY">
             <TodayPick
               :suggestions="suggestions"
-              :pickable="meal.canPick"
+              :pickable="meal.loaded"
               @select="goDetail"
             />
-            <template v-if="meal.canPick && mealSets.length">
+            <template v-if="meal.loaded && !meal.currentOrder && mealSets.length">
               <text class="section-name sets-name">两个人刚刚好</text>
               <MealSets
                 :sets="mealSets"
@@ -95,7 +95,7 @@
               :key="dish.dishId"
               :dish="dish"
               :current-user-id="currentUserId"
-              :pickable="meal.canPick"
+              :pickable="meal.loaded"
               @select="goDetail(dish.dishId)"
               @wish="toggleWish(dish)"
             />
@@ -108,9 +108,8 @@
       </scroll-view>
     </view>
 
-    <!-- 已提交的订单进度在上方的卡片里，不用再占底部 -->
     <CartBar
-      v-if="meal.canPick"
+      v-if="meal.loaded"
       above-tab-bar
     />
   </view>
@@ -132,6 +131,7 @@ import { useMealStore } from '../../stores/meal'
 import { useUserStore } from '../../stores/user'
 import { DISH_CATEGORIES } from '../../utils/dish'
 import { statusBarHeight } from '../../utils/layout'
+import { orderHeadline } from '../../utils/order'
 import { usePolling } from '../../utils/polling'
 import { suggestDishes, suggestMealSets } from '../../utils/suggest'
 import type { MealSet } from '../../utils/suggest'
@@ -146,6 +146,11 @@ const refreshing = ref(false)
 const emptyText = ref('')
 
 const currentUserId = computed(() => userStore.profile?.userId ?? 0)
+
+/** 有正在进行的一餐时，直接说到哪一步了 */
+const title = computed(() =>
+  meal.currentOrder ? orderHeadline(meal.currentOrder, currentUserId.value) : '今天吃什么呀',
+)
 
 const suggestions = computed(() => suggestDishes(dishes.value, currentUserId.value))
 const mealSets = computed(() => suggestMealSets(dishes.value))
@@ -193,7 +198,7 @@ async function fetchDishes() {
       dishes.value = res.data
       cart.sync(res.data)
     }
-    emptyText.value = res.success ? '还没有菜品，点左边「加菜」添加吧' : res.message || '加载失败'
+    emptyText.value = res.success ? '还没有菜品，点左边「新菜谱」添加吧' : res.message || '加载失败'
   } catch {
     emptyText.value = '加载失败，请下拉重试'
     uni.showToast({ title: '加载失败', icon: 'none' })
@@ -238,7 +243,7 @@ function measureSections() {
 }
 
 // 上方的订单卡片、推荐里的搭配出现或消失时，各分类的位置也会变
-watch([sections, () => !!meal.currentOrder, () => meal.canPick], async () => {
+watch([sections, () => !!meal.currentOrder, () => meal.loaded], async () => {
   activeSection.value = Math.min(activeSection.value, Math.max(0, sections.value.length - 1))
   await nextTick()
   measureSections()
